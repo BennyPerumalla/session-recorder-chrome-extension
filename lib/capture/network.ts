@@ -175,14 +175,16 @@ export class NetworkCapturer {
   }
 
   /**
-   * Drop one child target, or every target belonging to a root tab. Token identity
-   * prevents already-queued body/asset work from emitting after the cleanup.
+   * Drop one child target, or every target belonging to a root tab. Open sockets
+   * are emitted first; token identity prevents all other late async emissions.
    */
   clearTarget(tabId: number, sessionId?: string): void {
     const prefix = targetPrefix(tabId, sessionId);
     const matches = (key: string) => key.startsWith(prefix);
-    for (const key of this.pending.keys()) {
-      if (matches(key)) this.pending.delete(key);
+    for (const [key, p] of Array.from(this.pending.entries())) {
+      if (!matches(key)) continue;
+      this.pending.delete(key);
+      if (p.websocket === true) this.emitRequest(p.tabId, p, {});
     }
     for (const key of this.httpChains.keys()) {
       if (matches(key)) this.httpChains.delete(key);

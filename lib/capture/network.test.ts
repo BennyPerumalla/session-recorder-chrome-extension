@@ -775,7 +775,7 @@ describe('NetworkCapturer target isolation', () => {
     ]);
   });
 
-  it('keeps same-ID WebSockets independent and drops only a cleared target', () => {
+  it('keeps same-ID WebSockets independent across targets', () => {
     const { cap, emitted } = makeCapturer();
     for (const sessionId of [undefined, 'child-a']) {
       cap.handle(1, 'Network.webSocketCreated', {
@@ -797,17 +797,83 @@ describe('NetworkCapturer target isolation', () => {
     expect(emitted).toHaveLength(2);
     expect(payloadOf(emitted[1]!).url).toBe('wss://root.test/socket');
     expect(payloadOf(emitted[1]!).wsFrames?.[0]?.text).toBe('root-frame');
+  });
 
-    cap.handle(1, 'Network.webSocketCreated', {
-      requestId: 'socket-clear', url: 'wss://child-a.test/clear',
-    }, 'child-a');
-    cap.handle(1, 'Network.webSocketCreated', {
-      requestId: 'socket-clear', url: 'wss://root.test/keep',
+  it('flushes a detached child WebSocket exactly once', () => {
+    const { cap, emitted } = makeCapturer();
+    cap.handle(7, 'Network.webSocketCreated', {
+      requestId: 'child-socket',
+      url: 'wss://child.test/socket',
+    }, 'child-1');
+    cap.handle(7, 'Network.webSocketFrameSent', {
+      requestId: 'child-socket',
+      response: { opcode: 1, payloadData: 'question' },
+    }, 'child-1');
+    cap.handle(7, 'Network.webSocketFrameReceived', {
+      requestId: 'child-socket',
+      response: { opcode: 1, payloadData: 'answer' },
+    }, 'child-1');
+
+    cap.clearTarget(7, 'child-1');
+
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]!.tabId).toBe(7);
+    expect(payloadOf(emitted[0]!)).toMatchObject({
+      requestId: 'child-socket',
+      url: 'wss://child.test/socket',
+      websocket: true,
     });
-    cap.clearTarget(1, 'child-a');
+    expect(payloadOf(emitted[0]!).wsFrames).toMatchObject([
+      { dir: 'sent', opcode: 1, text: 'question' },
+      { dir: 'recv', opcode: 1, text: 'answer' },
+    ]);
+
+    cap.flushOpen();
+    cap.handle(7, 'Network.webSocketClosed', { requestId: 'child-socket' }, 'child-1');
+    expect(emitted).toHaveLength(1);
+  });
+
+  it('flushes root and child sockets on root detach without flushing another tab', () => {
+    const { cap, emitted } = makeCapturer();
+    cap.handle(1, 'Network.webSocketCreated', {
+      requestId: 'root-socket', url: 'wss://root.test/socket',
+    });
+    cap.handle(1, 'Network.webSocketFrameReceived', {
+      requestId: 'root-socket',
+      response: { opcode: 1, payloadData: 'root-frame' },
+    });
+    cap.handle(1, 'Network.webSocketCreated', {
+      requestId: 'child-socket', url: 'wss://child.test/socket',
+    }, 'child-1');
+    cap.handle(1, 'Network.webSocketFrameReceived', {
+      requestId: 'child-socket',
+      response: { opcode: 1, payloadData: 'child-frame' },
+    }, 'child-1');
+    cap.handle(2, 'Network.webSocketCreated', {
+      requestId: 'other-socket', url: 'wss://other.test/socket',
+    });
+    cap.handle(2, 'Network.webSocketFrameReceived', {
+      requestId: 'other-socket',
+      response: { opcode: 1, payloadData: 'other-frame' },
+    });
+
+    cap.clearTarget(1);
+
+    expect(emitted).toHaveLength(2);
+    expect(emitted.map((event) => event.tabId)).toEqual([1, 1]);
+    expect(payloadOf(emitted[0]!).url).toBe('wss://root.test/socket');
+    expect(payloadOf(emitted[0]!).wsFrames?.[0]?.text).toBe('root-frame');
+    expect(payloadOf(emitted[1]!).url).toBe('wss://child.test/socket');
+    expect(payloadOf(emitted[1]!).wsFrames?.[0]?.text).toBe('child-frame');
+
     cap.flushOpen();
     expect(emitted).toHaveLength(3);
-    expect(payloadOf(emitted[2]!).url).toBe('wss://root.test/keep');
+    expect(emitted[2]!.tabId).toBe(2);
+    expect(payloadOf(emitted[2]!).url).toBe('wss://other.test/socket');
+    expect(payloadOf(emitted[2]!).wsFrames?.[0]?.text).toBe('other-frame');
+
+    cap.flushOpen();
+    expect(emitted).toHaveLength(3);
   });
 
   it('drops a late response body after its child target is cleared', async () => {

@@ -60,6 +60,8 @@ const CHILD_ENABLE_SEQUENCE: ReadonlyArray<{ method: string; params?: object }> 
 
 const AUTO_ATTACH_PARAMS = {
   autoAttach: true,
+  // Do not pause child frames for a handshake: an MV3 worker suspension or
+  // initialization error before Runtime.runIfWaitingForDebugger could deadlock the host page.
   waitForDebuggerOnStart: false,
   flatten: true,
   filter: [{ type: 'iframe', exclude: false }],
@@ -175,9 +177,10 @@ export class DebuggerManager {
     if (children.has(sessionId)) return;
     this.childSessions.set(tabId, children);
 
-    // Set the promise before yielding so duplicate attach events cannot initialize twice.
+    // Register the promise before initialization starts so duplicate events cannot
+    // slip through and the first domain enable sees the active child registration.
     const childTarget: DebuggerTarget = { ...source, sessionId };
-    const initializing = this.initializeChild(childTarget);
+    const initializing = Promise.resolve().then(() => this.initializeChild(childTarget));
     children.set(sessionId, initializing);
     void initializing.catch(() => {
       if (children.get(sessionId) === initializing) children.delete(sessionId);
@@ -188,12 +191,13 @@ export class DebuggerManager {
     const tabId = target.tabId!;
     const sessionId = target.sessionId!;
     try {
-      // Older Chrome versions can still capture the child even without recursive attach.
-      await this.enableAutoAttach(tabId, sessionId);
       for (const { method, params } of CHILD_ENABLE_SEQUENCE) {
         if (!this.childSessions.get(tabId)?.has(sessionId)) return;
         await this.send(tabId, method, params, sessionId);
       }
+      // Capture this child before recursively attaching grandchildren. Older Chrome
+      // versions can still capture the child even without recursive attach.
+      await this.enableAutoAttach(tabId, sessionId);
     } catch (error) {
       this.onTargetDetached(tabId, sessionId);
       if (isTargetClosedError(error)) return;

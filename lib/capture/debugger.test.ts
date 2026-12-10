@@ -153,18 +153,18 @@ describe('DebuggerManager', () => {
     fireChildAttached('child-1');
     await vi.waitFor(() => {
       expect(sendCommand.mock.calls.map((call) => call[1])).toEqual([
-        'Target.setAutoAttach',
         'Network.enable',
         'Page.enable',
         'Runtime.enable',
         'Log.enable',
+        'Target.setAutoAttach',
       ]);
     });
 
     for (const call of sendCommand.mock.calls) {
       expect(call[0]).toEqual({ tabId: 1, sessionId: 'child-1' });
     }
-    expect(sendCommand.mock.calls[1]?.[2]).toEqual({
+    expect(sendCommand.mock.calls[0]?.[2]).toEqual({
       maxTotalBufferSize: 10_000_000,
       maxResourceBufferSize: 5_000_000,
     });
@@ -364,29 +364,30 @@ describe('DebuggerManager', () => {
 
   it('stops child initialization when the child detaches mid-enable', async () => {
     await manager.attach(1);
-    let finishAutoAttach: ((result?: object) => void) | undefined;
+    let finishNetworkEnable: ((result?: object) => void) | undefined;
     sendCommand.mockImplementation((target, method, params, callback) => {
       lastError = undefined;
-      if (target.sessionId === 'child-1' && method === 'Target.setAutoAttach') {
-        finishAutoAttach = callback;
+      if (target.sessionId === 'child-1' && method === 'Network.enable') {
+        finishNetworkEnable = callback;
         return;
       }
       callback({});
     });
 
     fireChildAttached('child-1');
-    expect(finishAutoAttach).toBeDefined();
+    await vi.waitFor(() => expect(finishNetworkEnable).toBeDefined());
     onEvent.fire(
       { tabId: 1 },
       'Target.detachedFromTarget',
       { sessionId: 'child-1' },
     );
-    finishAutoAttach?.({});
+    finishNetworkEnable?.({});
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    expect(sendCommand.mock.calls.some(
-      (call) => call[0].sessionId === 'child-1' && call[1] === 'Network.enable',
-    )).toBe(false);
+    const childMethods = sendCommand.mock.calls
+      .filter((call) => call[0].sessionId === 'child-1')
+      .map((call) => call[1]);
+    expect(childMethods).toEqual(['Network.enable']);
   });
 
   it('keeps screenshot capture targeted at the root tab', async () => {
